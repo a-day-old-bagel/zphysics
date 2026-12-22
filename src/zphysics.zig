@@ -2204,6 +2204,16 @@ pub const NarrowPhaseQuery = opaque {
         );
         return .{ .has_hit = has_hit, .hit = hit };
     }
+
+    /// Fraction of the ray a sphere travels before its first contact, or 1.
+    pub fn castSphere(query: *const NarrowPhaseQuery, ray: RRayCast, radius: f32, body_filter: ?*const BodyFilter) f32 {
+        return c.JPC_NarrowPhaseQuery_CastSphere(
+            @as(*const c.JPC_NarrowPhaseQuery, @ptrCast(query)),
+            @as(*const c.JPC_RRayCast, @ptrCast(&ray)),
+            radius,
+            body_filter,
+        );
+    }
 };
 //--------------------------------------------------------------------------------------------------
 //
@@ -4661,6 +4671,12 @@ test "zphysics.body.basic" {
         try expect(result.hit.body_id == body_id);
         try expect(result.hit.sub_shape_id == .empty);
         try expect(std.math.approxEqAbs(f32, result.hit.fraction, 0.5, 0.001) == true);
+
+        // The sphere stops one radius short of the floor's top, where the ray above hit.
+        const ray_fraction = result.hit.fraction;
+        const swept = query.castSphere(.{ .origin = .{ 0, 10, 0, 1 }, .direction = .{ 0, -20, 0, 0 } }, 0.5, null);
+        try expect(std.math.approxEqAbs(f32, swept, ray_fraction - 0.5 / 20.0, 0.001));
+        try expect(query.castSphere(.{ .origin = .{ 0, 10, 0, 1 }, .direction = .{ 0, 20, 0, 0 } }, 0.5, null) == 1);
 
         result = query.castRay(.{ .origin = .{ 0, 10, 0, 1 }, .direction = .{ 0, 20, 0, 0 } }, .{});
         try expect(result.has_hit == false);

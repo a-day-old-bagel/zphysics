@@ -15,6 +15,8 @@
 #include <Jolt/Physics/Collision/NarrowPhaseQuery.h>
 #include <Jolt/Physics/Collision/CollideShape.h>
 #include <Jolt/Physics/Collision/CollisionCollector.h>
+#include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
+#include <Jolt/Physics/Collision/ShapeCast.h>
 #include <Jolt/Physics/Collision/CollidePointResult.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
@@ -1700,6 +1702,30 @@ JPC_NarrowPhaseQuery_CastRay(const JPC_NarrowPhaseQuery *in_query,
             static_cast<const JPH::ObjectLayerFilter &>(object_layer_filter_adapter) : object_layer_filter,
         in_body_filter ?
             static_cast<const JPH::BodyFilter &>(body_filter_adapter) : body_filter);
+}
+//--------------------------------------------------------------------------------------------------
+JPC_API float
+JPC_NarrowPhaseQuery_CastSphere(const JPC_NarrowPhaseQuery *in_query,
+                                const JPC_RRayCast *in_ray,
+                                float in_radius,
+                                const void *in_body_filter)
+{
+    assert(in_query && in_ray && in_radius > 0.0f);
+
+    const JPH::BodyFilter body_filter{};
+    const BodyFilterAdapter body_filter_adapter(in_body_filter);
+    const JPH::RRayCast &ray = *reinterpret_cast<const JPH::RRayCast *>(in_ray);
+
+    JPH::SphereShape sphere(in_radius);
+    sphere.SetEmbedded();
+    const JPH::RShapeCast cast(&sphere, JPH::Vec3::sReplicate(1.0f), JPH::RMat44::sTranslation(ray.mOrigin), ray.mDirection);
+    JPH::ShapeCastSettings settings;
+    settings.mBackFaceModeTriangles = JPH::EBackFaceMode::CollideWithBackFaces;
+    JPH::ClosestHitCollisionCollector<JPH::CastShapeCollector> collector;
+    reinterpret_cast<const JPH::NarrowPhaseQuery *>(in_query)->CastShape(
+        cast, settings, ray.mOrigin, collector, {}, {},
+        in_body_filter ? static_cast<const JPH::BodyFilter &>(body_filter_adapter) : body_filter);
+    return collector.HadHit() ? collector.mHit.mFraction : 1.0f;
 }
 //--------------------------------------------------------------------------------------------------
 //

@@ -1549,6 +1549,13 @@ JPC_NarrowPhaseQuery_CastRay(const JPC_NarrowPhaseQuery *in_query,
                              const void *in_broad_phase_layer_filter, // Can be NULL (no filter)
                              const void *in_object_layer_filter, // Can be NULL (no filter)
                              const void *in_body_filter); // Can be NULL (no filter)
+
+/// Sweeps a sphere along the ray. Returns the fraction travelled before the first contact, or 1.
+JPC_API float
+JPC_NarrowPhaseQuery_CastSphere(const JPC_NarrowPhaseQuery *in_query,
+                                const JPC_RRayCast *in_ray,
+                                float in_radius,
+                                const void *in_body_filter); // Can be NULL (no filter)
 //--------------------------------------------------------------------------------------------------
 //
 // JPC_ShapeSettings
