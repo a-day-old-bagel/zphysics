@@ -929,6 +929,8 @@ JPC_DestroyDebugRendererSingleton()
     assert(JPH::DebugRenderer::sInstance != nullptr); //The singleton must have already been instantiated
     if (JPH::DebugRenderer::sInstance == nullptr) return JPC_DEBUGRENDERER_MISSING_SINGLETON; //No assert in release
     delete DebugRendererImpl::sInstance;
+    // Shapes cache batches that can outlive the renderer; ~BatchImpl checks this pointer.
+    DebugRendererImpl::sInstance = nullptr;
     return JPC_DEBUGRENDERER_SUCCESS;
 }
 
@@ -2642,6 +2644,147 @@ JPC_IDToMaterialMap_Destroy(JPC_IDToMaterialMap *in_map)
 //
 //--------------------------------------------------------------------------------------------------
 JPC_API void
+JPC_Shape_CollectEdges(const JPC_Shape *in_shape, void *in_context, JPC_ShapeEdgeFunc in_func)
+{
+    class Collector final : public JPH::TransformedShapeCollector
+    {
+    public:
+        Collector(void *in_context, JPC_ShapeEdgeFunc in_func) : context(in_context), func(in_func) { }
+
+        virtual void AddHit(const JPH::TransformedShape &inShape) override
+        {
+            using namespace JPH;
+            // Compounds and decorators have been resolved, so this is always a leaf.
+            const Shape *shape = inShape.mShape;
+            transform = Mat44::sRotationTranslation(inShape.mShapeRotation, Vec3(inShape.mShapePositionCOM)) *
+                Mat44::sScale(inShape.GetShapeScale());
+            const Vec3 x = Vec3::sAxisX(), y = Vec3::sAxisY(), z = Vec3::sAxisZ();
+            switch (shape->GetSubType())
+            {
+            case EShapeSubType::Sphere:
+            {
+                const float r = static_cast<const SphereShape *>(shape)->GetRadius();
+                Arc(Vec3::sZero(), r * x, r * y, segments);
+                Arc(Vec3::sZero(), r * y, r * z, segments);
+                Arc(Vec3::sZero(), r * z, r * x, segments);
+                break;
+            }
+            case EShapeSubType::Capsule:
+            {
+                const CapsuleShape *capsule = static_cast<const CapsuleShape *>(shape);
+                const float r = capsule->GetRadius();
+                const Vec3 top = capsule->GetHalfHeightOfCylinder() * y;
+                Tube(top, r);
+                Arc(top, r * x, r * y, segments / 2);
+                Arc(top, r * z, r * y, segments / 2);
+                Arc(-top, r * x, -r * y, segments / 2);
+                Arc(-top, r * z, -r * y, segments / 2);
+                break;
+            }
+            case EShapeSubType::Cylinder:
+            {
+                const CylinderShape *cylinder = static_cast<const CylinderShape *>(shape);
+                Tube(cylinder->GetHalfHeight() * y, cylinder->GetRadius());
+                break;
+            }
+            case EShapeSubType::Box:
+            {
+                const Vec3 h = static_cast<const BoxShape *>(shape)->GetHalfExtent();
+                for (int axis = 0; axis < 3; ++axis)
+                    for (int corner = 0; corner < 4; ++corner)
+                    {
+                        Vec3 a = h;
+                        a.SetComponent((axis + 1) % 3, (corner & 1) ? h[(axis + 1) % 3] : -h[(axis + 1) % 3]);
+                        a.SetComponent((axis + 2) % 3, (corner & 2) ? h[(axis + 2) % 3] : -h[(axis + 2) % 3]);
+                        Vec3 b = a;
+                        b.SetComponent(axis, -h[axis]);
+                        Line(a, b);
+                    }
+                break;
+            }
+            case EShapeSubType::ConvexHull:
+            {
+                const ConvexHullShape *hull = static_cast<const ConvexHullShape *>(shape);
+                Array<uint> vertices;
+                for (uint face = 0; face < hull->GetNumFaces(); ++face)
+                {
+                    const uint count = hull->GetNumVerticesInFace(face);
+                    vertices.resize(count);
+                    hull->GetFaceVertices(face, count, vertices.data());
+                    // The two faces sharing an edge wind it in opposite directions. Report it once.
+                    for (uint i = 0; i < count; ++i)
+                    {
+                        const uint a = vertices[i], b = vertices[(i + 1) % count];
+                        if (a < b)
+                            Line(hull->GetPoint(a), hull->GetPoint(b));
+                    }
+                }
+                break;
+            }
+            default:
+            {
+                // The triangle query applies the scale itself.
+                transform = Mat44::sIdentity();
+                Shape::GetTrianglesContext triangles;
+                shape->GetTrianglesStart(triangles, AABox::sBiggest(), Vec3(inShape.mShapePositionCOM),
+                    inShape.mShapeRotation, inShape.GetShapeScale());
+                constexpr int batch = Shape::cGetTrianglesMinTrianglesRequested;
+                Float3 vertices[3 * batch];
+                for (int count; (count = shape->GetTrianglesNext(triangles, batch, vertices)) > 0;)
+                    for (int i = 0; i < 3 * count; i += 3)
+                        for (int j = 0; j < 3; ++j)
+                            Line(Vec3(vertices[i + j]), Vec3(vertices[i + (j + 1) % 3]));
+                break;
+            }
+            }
+        }
+
+    private:
+        enum { segments = 32 };
+
+        void Line(JPH::Vec3Arg inFrom, JPH::Vec3Arg inTo) const
+        {
+            float from[3], to[3];
+            storeVec3(from, transform * inFrom);
+            storeVec3(to, transform * inTo);
+            func(context, from, to);
+        }
+
+        // Sweeps from inX towards inY. A full circle takes `segments` steps.
+        void Arc(JPH::Vec3Arg inCenter, JPH::Vec3Arg inX, JPH::Vec3Arg inY, int inSteps) const
+        {
+            JPH::Vec3 last = inCenter + inX;
+            for (int i = 1; i <= inSteps; ++i)
+            {
+                const float angle = 2.0f * JPH::JPH_PI * float(i) / float(segments);
+                const JPH::Vec3 next = inCenter + inX * JPH::Cos(angle) + inY * JPH::Sin(angle);
+                Line(last, next);
+                last = next;
+            }
+        }
+
+        void Tube(JPH::Vec3Arg inTop, float inRadius) const
+        {
+            const JPH::Vec3 x = inRadius * JPH::Vec3::sAxisX(), z = inRadius * JPH::Vec3::sAxisZ();
+            Arc(inTop, x, z, segments);
+            Arc(-inTop, x, z, segments);
+            for (JPH::Vec3 side : { x, z, -x, -z })
+                Line(side + inTop, side - inTop);
+        }
+
+        void *context;
+        JPC_ShapeEdgeFunc func;
+        JPH::Mat44 transform;
+    };
+
+    assert(in_shape && in_func);
+    const JPH::Shape *shape = toJph(in_shape);
+    Collector collector(in_context, in_func);
+    shape->CollectTransformedShapes(JPH::AABox::sBiggest(), shape->GetCenterOfMass(), JPH::Quat::sIdentity(),
+        JPH::Vec3::sReplicate(1.0f), JPH::SubShapeIDCreator(), collector, JPH::ShapeFilter());
+}
+//--------------------------------------------------------------------------------------------------
+JPC_API void
 JPC_BoxShape_GetHalfExtent(const JPC_BoxShape *in_shape, float out_half_extent[3])
 {
     storeVec3(out_half_extent, toJph(in_shape)->GetHalfExtent());
@@ -4146,6 +4289,12 @@ JPC_API void
 JPC_CharacterVirtual_SetUserData(JPC_CharacterVirtual *in_character, uint64_t in_data)
 {
     toJph(in_character)->SetUserData(in_data);
+}
+//--------------------------------------------------------------------------------------------------
+JPC_API const JPC_Shape *
+JPC_CharacterVirtual_GetShape(const JPC_CharacterVirtual *in_character)
+{
+    return toJpc(toJph(in_character)->GetShape());
 }
 //--------------------------------------------------------------------------------------------------
 JPC_API JPC_BodyID

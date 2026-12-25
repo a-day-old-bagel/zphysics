@@ -2790,6 +2790,10 @@ pub const CharacterVirtual = opaque {
         c.JPC_CharacterVirtual_SetUserData(@as(*c.JPC_CharacterVirtual, @ptrCast(character)), data);
     }
 
+    pub fn getShape(character: *const CharacterVirtual) *const Shape {
+        return @ptrCast(c.JPC_CharacterVirtual_GetShape(@ptrCast(character)));
+    }
+
     pub fn getInnerBodyId(character: *const CharacterVirtual) BodyId {
         return @enumFromInt(c.JPC_CharacterVirtual_GetInnerBodyID(@as(*const c.JPC_CharacterVirtual, @ptrCast(character))).id);
     }
@@ -3688,6 +3692,21 @@ pub const Shape = opaque {
         return result;
     }
 
+    /// Calls `add(context, from, to)` for line segments that outline the shape, relative to the shape's origin
+    /// (a body's position, not its center of mass).
+    pub fn collectEdges(
+        shape: *const Shape,
+        context: anytype,
+        comptime add: fn (@TypeOf(context), [3]f32, [3]f32) void,
+    ) void {
+        const Callback = struct {
+            fn call(ptr: ?*anyopaque, from: [*c]const f32, to: [*c]const f32) callconv(.c) void {
+                add(@ptrCast(@alignCast(ptr.?)), from[0..3].*, to[0..3].*);
+            }
+        };
+        c.JPC_Shape_CollectEdges(@ptrCast(shape), @ptrCast(context), Callback.call);
+    }
+
     pub fn getSurfaceNormal(shape: *const Shape, sub_shape_id: SubShapeId, local_pos: [3]f32) [3]f32 {
         var normal: [3]f32 = undefined;
         c.JPC_Shape_GetSurfaceNormal(
@@ -4499,6 +4518,71 @@ test "zphysics.shape.convexhull" {
     try expect(shape.getUserData() == 111);
 }
 
+test "zphysics.shape.edges" {
+    try init(std.testing.allocator, .{});
+    defer deinit();
+
+    const Edges = struct {
+        count: usize = 0,
+        min: [3]f32 = @splat(std.math.inf(f32)),
+        max: [3]f32 = @splat(-std.math.inf(f32)),
+
+        fn add(self: *@This(), from: [3]f32, to: [3]f32) void {
+            self.count += 1;
+            for (0..3) |axis| {
+                self.min[axis] = @min(self.min[axis], from[axis], to[axis]);
+                self.max[axis] = @max(self.max[axis], from[axis], to[axis]);
+            }
+        }
+
+        fn check(settings: *ShapeSettings, count: usize, min: [3]f32, max: [3]f32) !void {
+            const shape = try settings.createShape();
+            defer shape.release();
+            var edges: @This() = .{};
+            shape.collectEdges(&edges, add);
+            try std.testing.expectEqual(count, edges.count);
+            for (0..3) |axis| {
+                try std.testing.expectApproxEqAbs(min[axis], edges.min[axis], 1e-4);
+                try std.testing.expectApproxEqAbs(max[axis], edges.max[axis], 1e-4);
+            }
+        }
+    };
+
+    const box = try BoxShapeSettings.create(.{ 1, 2, 3 });
+    defer box.asShapeSettings().release();
+    try Edges.check(box.asShapeSettings(), 12, .{ -1, -2, -3 }, .{ 1, 2, 3 });
+
+    const sphere = try SphereShapeSettings.create(2);
+    defer sphere.asShapeSettings().release();
+    try Edges.check(sphere.asShapeSettings(), 96, .{ -2, -2, -2 }, .{ 2, 2, 2 });
+
+    const cylinder = try CylinderShapeSettings.create(2, 0.5);
+    defer cylinder.asShapeSettings().release();
+    try Edges.check(cylinder.asShapeSettings(), 68, .{ -0.5, -2, -0.5 }, .{ 0.5, 2, 0.5 });
+
+    const capsule = try CapsuleShapeSettings.create(1, 0.5);
+    defer capsule.asShapeSettings().release();
+    try Edges.check(capsule.asShapeSettings(), 132, .{ -0.5, -1.5, -0.5 }, .{ 0.5, 1.5, 0.5 });
+
+    // An off-center hull has a nonzero center of mass, which must not shift the outline.
+    const points = [_][3]f32{ .{ 1, 0, 0 }, .{ 2, 0, 0 }, .{ 1, 1, 0 }, .{ 1, 0, 1 } };
+    const hull = try ConvexHullShapeSettings.create(&points, points.len, @sizeOf([3]f32));
+    defer hull.asShapeSettings().release();
+    try Edges.check(hull.asShapeSettings(), 6, .{ 1, 0, 0 }, .{ 2, 1, 1 });
+
+    // Rotated 90 degrees about X, then moved.
+    const half = @sqrt(0.5);
+    const placed = try DecoratedShapeSettings.createRotatedTranslated(capsule.asShapeSettings(), .{ half, 0, 0, half }, .{ 0, 0, 1.5 });
+    defer placed.asShapeSettings().release();
+    try Edges.check(placed.asShapeSettings(), 132, .{ -0.5, -0.5, 0 }, .{ 0.5, 0.5, 3 });
+
+    const compound = try CompoundShapeSettings.createStatic();
+    defer compound.asShapeSettings().release();
+    compound.addShape(.{ 10, 0, 0 }, .{ 0, 0, 0, 1 }, box.asShapeSettings(), 0);
+    compound.addShape(.{ -10, 0, 0 }, .{ 0, 0, 0, 1 }, hull.asShapeSettings(), 0);
+    try Edges.check(compound.asShapeSettings(), 18, .{ -9, -2, -3 }, .{ 11, 2, 3 });
+}
+
 test "zphysics.shape.heightfield" {
     try init(std.testing.allocator, .{});
     defer deinit();
@@ -4948,6 +5032,65 @@ test "zphysics.debugrenderer" {
 
     physics_system.drawBodies(&draw_settings, draw_filter);
     try std.testing.expectEqual(1, my_debug_renderer.draw_geometry_count);
+}
+
+test "zphysics.debugrenderer.shape_outlives_renderer" {
+    if (!debug_renderer_enabled) return;
+
+    try init(std.testing.allocator, .{});
+    defer deinit();
+
+    var my_debug_renderer = test_cb1.MyDebugRenderer{};
+    try DebugRenderer.createSingleton(&my_debug_renderer);
+    var renderer_alive = true;
+    defer if (renderer_alive) DebugRenderer.destroySingleton();
+    var hull_primitive: usize = undefined;
+
+    const my_broad_phase_layer_interface = test_cb1.MyBroadphaseLayerInterface.init();
+    const my_broad_phase_should_collide = test_cb1.MyObjectVsBroadPhaseLayerFilter{};
+    const my_object_should_collide = test_cb1.MyObjectLayerPairFilter{};
+
+    const physics_system = try PhysicsSystem.create(
+        @ptrCast(&my_broad_phase_layer_interface),
+        @ptrCast(&my_broad_phase_should_collide),
+        @ptrCast(&my_object_should_collide),
+        .{},
+    );
+    defer physics_system.destroy();
+
+    {
+        // Unlike a box, a convex hull caches its debug geometry after the first draw.
+        const points = [_][3]f32{ .{ 0, 0, 0 }, .{ 1, 0, 0 }, .{ 0, 1, 0 }, .{ 0, 0, 1 } };
+        const shape_settings = try ConvexHullShapeSettings.create(&points, points.len, @sizeOf([3]f32));
+        defer shape_settings.asShapeSettings().release();
+
+        const shape = try shape_settings.asShapeSettings().createShape();
+        defer shape.release();
+
+        const body_interface = physics_system.getBodyInterfaceMut();
+        const body_id = try body_interface.createAndAddBody(.{
+            .shape = shape,
+            .motion_type = .dynamic,
+            .object_layer = test_cb1.object_layers.moving,
+        }, .activate);
+        defer body_interface.removeAndDestroyBody(body_id);
+
+        const draw_settings: DebugRenderer.BodyDrawSettings = .{};
+        const draw_filter = DebugRenderer.createBodyDrawFilter(test_cb1.MyDebugRenderer.shouldBodyDraw);
+        defer DebugRenderer.destroyBodyDrawFilter(draw_filter);
+
+        physics_system.drawBodies(&draw_settings, draw_filter);
+        try std.testing.expectEqual(1, my_debug_renderer.draw_geometry_count);
+
+        hull_primitive = @intCast(my_debug_renderer.prim_head);
+        try expect(my_debug_renderer.primitives[hull_primitive].allocated);
+
+        DebugRenderer.destroySingleton();
+        renderer_alive = false;
+    }
+
+    // Leaving the block freed the shape and its cached batch. The destroyed renderer must not hear about it.
+    try expect(my_debug_renderer.primitives[hull_primitive].allocated);
 }
 
 test "zphysics.serialization" {

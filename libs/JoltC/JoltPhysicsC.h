@@ -1989,6 +1989,13 @@ JPC_IDToMaterialMap_Destroy(JPC_IDToMaterialMap *in_map);
 // JPC_BoxShape
 //
 //--------------------------------------------------------------------------------------------------
+typedef void (*JPC_ShapeEdgeFunc)(void *in_context, const float in_from[3], const float in_to[3]);
+
+// Reports line segments that outline a shape, relative to the shape's origin (a body's position, not its center of
+// mass). Curved shapes are approximated. Shapes without an analytic outline report every triangle edge.
+JPC_API void
+JPC_Shape_CollectEdges(const JPC_Shape *in_shape, void *in_context, JPC_ShapeEdgeFunc in_func);
+//--------------------------------------------------------------------------------------------------
 JPC_API void
 JPC_BoxShape_GetHalfExtent(const JPC_BoxShape *in_shape, float out_half_extent[3]);
 //--------------------------------------------------------------------------------------------------
@@ -2635,6 +2642,9 @@ JPC_CharacterVirtual_GetUserData(const JPC_CharacterVirtual *in_character);
 
 JPC_API void
 JPC_CharacterVirtual_SetUserData(JPC_CharacterVirtual *in_character, uint64_t in_data);
+
+JPC_API const JPC_Shape *
+JPC_CharacterVirtual_GetShape(const JPC_CharacterVirtual *in_character);
 
 JPC_API JPC_BodyID
 JPC_CharacterVirtual_GetInnerBodyID(const JPC_CharacterVirtual *in_character);
