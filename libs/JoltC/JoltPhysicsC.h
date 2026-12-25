@@ -1498,6 +1498,10 @@ JPC_PhysicsSystem_GetActiveBodyIDs(const JPC_PhysicsSystem *in_physics_system,
 JPC_API JPC_Body **
 JPC_PhysicsSystem_GetBodiesUnsafe(JPC_PhysicsSystem *in_physics_system);
 
+/// Length of the array returned by `JPC_PhysicsSystem_GetBodiesUnsafe()`, including freed slots.
+JPC_API uint32_t
+JPC_PhysicsSystem_GetNumBodySlotsUnsafe(const JPC_PhysicsSystem *in_physics_system);
+
 JPC_API bool
 JPC_PhysicsSystem_WereBodiesInContact(const JPC_PhysicsSystem *in_physics_system,
                                       JPC_BodyID in_body_1,

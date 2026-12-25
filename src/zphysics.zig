@@ -1667,17 +1667,19 @@ pub const PhysicsSystem = opaque {
         body_ids.items.len = num_body_ids;
     }
 
+    /// Every body slot, indexed by `BodyId.indexBits()`. Freed slots are included: check `isValidBodyPointer`.
     /// NOTE: Advanced. This function is *not* protected by a lock, use with care!
     pub fn getBodiesUnsafe(physics_system: *const PhysicsSystem) []const *const Body {
         const ptr = c.JPC_PhysicsSystem_GetBodiesUnsafe(
             @as(*c.JPC_PhysicsSystem, @ptrFromInt(@intFromPtr(physics_system))),
         );
-        return @as([*]const *const Body, @ptrCast(ptr))[0..physics_system.getNumBodies()];
+        return @as([*]const *const Body, @ptrCast(ptr))[0..c.JPC_PhysicsSystem_GetNumBodySlotsUnsafe(@ptrCast(physics_system))];
     }
+    /// Mutable form of `getBodiesUnsafe`.
     /// NOTE: Advanced. This function is *not* protected by a lock, use with care!
     pub fn getBodiesMutUnsafe(physics_system: *PhysicsSystem) []const *Body {
         const ptr = c.JPC_PhysicsSystem_GetBodiesUnsafe(@as(*c.JPC_PhysicsSystem, @ptrCast(physics_system)));
-        return @as([*]const *Body, @ptrCast(ptr))[0..physics_system.getNumBodies()];
+        return @as([*]const *Body, @ptrCast(ptr))[0..c.JPC_PhysicsSystem_GetNumBodySlotsUnsafe(@ptrCast(physics_system))];
     }
 
     pub fn wereBodiesInContact(physics_system: *const PhysicsSystem, body_1: BodyId, body_2: BodyId) bool {
@@ -4890,6 +4892,43 @@ test "zphysics.body.basic" {
 
     try expect(physics_system.getNumBodies() == 1);
     try expect(physics_system.getNumActiveBodies() == 0);
+}
+
+test "zphysics.body.explicit_id" {
+    try init(std.testing.allocator, .{});
+    defer deinit();
+
+    const my_broad_phase_layer_interface = test_cb1.MyBroadphaseLayerInterface.init();
+    const my_broad_phase_should_collide = test_cb1.MyObjectVsBroadPhaseLayerFilter{};
+    const my_object_should_collide = test_cb1.MyObjectLayerPairFilter{};
+    const physics_system = try PhysicsSystem.create(
+        @ptrCast(&my_broad_phase_layer_interface),
+        @ptrCast(&my_broad_phase_should_collide),
+        @ptrCast(&my_object_should_collide),
+        .{},
+    );
+    defer physics_system.destroy();
+
+    const shape_settings = try SphereShapeSettings.create(1);
+    defer shape_settings.asShapeSettings().release();
+    const shape = try shape_settings.asShapeSettings().createShape();
+    defer shape.release();
+
+    // An explicit ID can sit far beyond the number of bodies.
+    const id: BodyId = @enumFromInt(9);
+    const bodies = physics_system.getBodyInterfaceMut();
+    _ = try bodies.createBodyWithId(id, .{ .shape = shape, .motion_type = .static, .object_layer = test_cb1.object_layers.non_moving });
+    defer bodies.destroyBody(id);
+
+    var found: usize = 0;
+    for (physics_system.getBodiesUnsafe()) |body| {
+        if (!isValidBodyPointer(body)) continue;
+        try expect(body.id == id);
+        found += 1;
+    }
+    try std.testing.expectEqual(1, found);
+    try expect(tryGetBody(physics_system.getBodiesUnsafe(), id) != null);
+    try std.testing.expectEqual(10, physics_system.getBodiesMutUnsafe().len);
 }
 
 test "zphysics.body.motion" {
